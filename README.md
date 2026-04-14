@@ -178,6 +178,47 @@ Add to your `openclaw.json`:
 | `maxOutputSize` | number | `10485760` | Maximum output size in bytes (10MB default, 0 = unlimited) |
 | `notifyWebhookUrl` | string | `http://localhost:18789/hooks/agent` | OpenClaw webhook URL for notifications |
 | `hooksToken` | string | `""` | Webhook auth token (must match OpenClaw `hooks.token` to enable notifications) |
+| `extraEnvPassthrough` | string[] | `[]` | Extra env var names forwarded to the sandbox. Appended to the built-in list (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`). Values resolved from `process.env` first, then `envFallback`. |
+| `envFallback` | object | `{}` | Fallback values for any key listed in `extraEnvPassthrough` when `process.env` has none. Useful when the host app does not inject its config env vars into `process.env`. |
+| `extraMounts` | array | `[]` | Extra `-v` mounts appended to every sandbox container. Each entry is `{ hostPath, containerPath, mode? }` (`mode` defaults to `rw`). |
+| `hostPathTranslations` | object | `{}` | Prefix rewrites applied to every mount source path before being handed to the container runtime. Required for docker-out-of-docker setups (see below). |
+
+### Docker-out-of-docker / mount path translation
+
+When the plugin runs inside a container that has the host's docker socket bind-mounted (`-v /var/run/docker.sock:/var/run/docker.sock`), every `-v` mount the plugin builds is interpreted by the **host** daemon, not the container-local filesystem. Paths like `/home/user/.claude` or `~/.openclaw/workspaces` visible to the plugin typically don't exist on the host — they're themselves bind-mounts from some other host path.
+
+Set `hostPathTranslations` to a map of prefix rewrites so the plugin hands the host daemon real paths:
+
+```json
+{
+  "hostPathTranslations": {
+    "/root/.claude":   "/var/lib/myapp/bot-01/claude-credentials",
+    "/root/.openclaw": "/var/lib/myapp/bot-01"
+  }
+}
+```
+
+The longest matching key wins. Rewrites apply to `hostClaudeDir`, `workspaceDir`, and every `extraMounts[i].hostPath`.
+
+### Extra mounts & env passthrough example
+
+Pass an SSH key into every session and let the sandbox pick up OAuth + GitHub tokens from the plugin host's config store:
+
+```json
+{
+  "extraMounts": [
+    { "hostPath": "/var/lib/myapp/bot-01/ssh-keys", "containerPath": "/home/claude/.ssh", "mode": "rw" }
+  ],
+  "extraEnvPassthrough": ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
+  "envFallback": {
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-...",
+    "GH_TOKEN": "ghp_...",
+    "GITHUB_TOKEN": "ghp_..."
+  }
+}
+```
+
+`process.env` still wins when both sources have a value, so you can override `envFallback` with a real env var for local development.
 
 ## Authentication
 

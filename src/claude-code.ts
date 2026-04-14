@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import * as path from "node:path";
 import { homedir } from "node:os";
 import { SessionManager, type JobState } from "./session-manager.js";
-import { PodmanRunner, type ErrorType } from "./podman-runner.js";
+import { PodmanRunner, type ErrorType, type ExtraMount } from "./podman-runner.js";
 import { notifyJobCompletion, type JobCompletionEvent } from "./notification.js";
 import {
   parseStreamLine,
@@ -36,6 +36,19 @@ export interface ClaudeCodePluginConfig {
   maxOutputSize: number; // Maximum output size in bytes (0 = unlimited)
   notifyWebhookUrl: string; // OpenClaw webhook URL (default: http://localhost:18789/hooks/agent)
   hooksToken: string; // Webhook authentication token (from OpenClaw hooks.token)
+  /** Extra env var names forwarded to the sandbox via `-e`.
+   * Appended to the built-in list (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+   * `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`). Values sourced from
+   * `process.env` first, then `envFallback`. */
+  extraEnvPassthrough?: string[];
+  /** Fallback values for env passthrough keys when `process.env` has none. */
+  envFallback?: Record<string, string>;
+  /** Extra `-v` mounts appended to every sandbox container. */
+  extraMounts?: ExtraMount[];
+  /** Prefix rewrites applied to every mount source path. Required when
+   * running the plugin inside a container with a mounted docker/podman
+   * socket: the runtime daemon needs real host paths. */
+  hostPathTranslations?: Record<string, string>;
 }
 
 /**
@@ -110,6 +123,10 @@ export default function register(api: PluginApi): void {
     network: config.network,
     apparmorProfile: config.apparmorProfile,
     maxOutputSize: config.maxOutputSize,
+    extraEnvPassthrough: config.extraEnvPassthrough,
+    envFallback: config.envFallback,
+    extraMounts: config.extraMounts,
+    hostPathTranslations: config.hostPathTranslations,
   });
 
   // Helper to check authentication

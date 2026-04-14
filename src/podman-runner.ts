@@ -1,5 +1,17 @@
 import { spawn } from "node:child_process";
 
+/** Extra `-v` mount. Paths must exist on the host where the container
+ * runtime daemon runs (not necessarily where this process runs — see
+ * `hostPathTranslations` below). */
+export interface ExtraMount {
+  /** Absolute path on the container runtime host. */
+  hostPath: string;
+  /** Absolute path inside the sandbox container. */
+  containerPath: string;
+  /** `ro` or `rw`. Defaults to `rw`. */
+  mode?: "ro" | "rw";
+}
+
 export interface PodmanConfig {
   runtime: string;
   image: string;
@@ -10,6 +22,40 @@ export interface PodmanConfig {
   network: string;
   apparmorProfile?: string; // AppArmor profile name (empty = disabled)
   maxOutputSize: number; // Maximum output size in bytes (0 = unlimited)
+  /**
+   * Extra host env vars to pass through to the sandbox via `-e`.
+   * Merged with the hard-coded defaults (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+   * `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`). For each key, the plugin
+   * first reads `process.env[key]`; if unset, it checks the optional
+   * `envFallback` map. Useful for passing things like `CLAUDE_CODE_OAUTH_TOKEN`,
+   * `GH_TOKEN`, `GITHUB_TOKEN`, or any other secret the sandboxed session needs.
+   */
+  extraEnvPassthrough?: readonly string[];
+  /**
+   * Fallback values for env passthrough keys when `process.env` is empty.
+   * Typically populated from the host application's own config store
+   * (e.g. OpenClaw's `env.vars`) at plugin init time.
+   */
+  envFallback?: Record<string, string>;
+  /**
+   * Extra `-v` mounts appended to the container. Resolved after
+   * `hostPathTranslations` is applied to their `hostPath`. Typical uses:
+   * SSH keys, GPG keyring, npm token store, credentials bind mounts.
+   */
+  extraMounts?: readonly ExtraMount[];
+  /**
+   * Prefix rewrites applied to every `-v` source path before it's handed
+   * to the container runtime. Required when the plugin runs inside a
+   * container with a mounted docker/podman socket ("docker-out-of-docker"):
+   * the paths the plugin sees (`/home/claude/.claude`, `/workspace/...`)
+   * are NOT visible to the host runtime daemon, so they must be rewritten
+   * to the real host paths the daemon can bind-mount.
+   *
+   * The longest-matching key wins. Example:
+   *   { "/root/.claude": "/var/lib/myapp/bot-01/claude-home",
+   *     "/root/.openclaw": "/var/lib/myapp/bot-01" }
+   */
+  hostPathTranslations?: Record<string, string>;
 }
 
 export type ErrorType =
@@ -99,6 +145,26 @@ function isPodmanPsOutput(value: unknown): value is PodmanPsOutput {
   if (typeof value !== "object" || value === null) return false;
   const obj = value as Record<string, unknown>;
   return "Names" in obj || "State" in obj || "Status" in obj;
+}
+
+/**
+ * Apply `hostPathTranslations` prefix rewrites to a path. Longest matching
+ * prefix wins. If no prefix matches the path is returned unchanged.
+ *
+ * Exported for unit testing.
+ */
+export function translateHostPath(
+  p: string,
+  translations: Record<string, string> | undefined
+): string {
+  if (!translations) return p;
+  const prefixes = Object.keys(translations).sort((a, b) => b.length - a.length);
+  for (const prefix of prefixes) {
+    if (p === prefix || p.startsWith(prefix + "/")) {
+      return translations[prefix] + p.slice(prefix.length);
+    }
+  }
+  return p;
 }
 
 export class PodmanRunner {
@@ -320,6 +386,7 @@ export class PodmanRunner {
       args.push("--security-opt", `apparmor=${this.config.apparmorProfile}`);
     }
 
+    const translations = this.config.hostPathTranslations;
     args.push(
       "--memory",
       this.config.memory,
@@ -330,23 +397,37 @@ export class PodmanRunner {
       "--tmpfs",
       "/tmp:rw,nosuid,size=512m",
       "-v",
-      `${params.hostClaudeDir}:/home/claude/.claude:rw`,
+      `${translateHostPath(params.hostClaudeDir, translations)}:/home/claude/.claude:rw`,
       "-v",
-      `${params.workspaceDir}:/workspace:rw`
+      `${translateHostPath(params.workspaceDir, translations)}:/workspace:rw`
     );
+
+    // Extra user-configured mounts (ssh keys, gpg, credentials, ...).
+    for (const m of this.config.extraMounts ?? []) {
+      const mode = m.mode ?? "rw";
+      args.push("-v", `${translateHostPath(m.hostPath, translations)}:${m.containerPath}:${mode}`);
+    }
 
     if (params.apiKey) {
       args.push("-e", `ANTHROPIC_API_KEY=${params.apiKey}`);
     }
 
     // Pass through selected host env vars for compatible proxy/auth setups.
-    const passthroughEnvKeys = [
+    // Built-in keys are always checked; callers may extend the list via
+    // `config.extraEnvPassthrough`. Values come from `process.env` first,
+    // then `config.envFallback` (useful when the plugin host does not
+    // inject its own config.env vars into process.env).
+    const BUILTIN_PASSTHROUGH_KEYS = [
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
       "ANTHROPIC_BASE_URL",
       "ANTHROPIC_AUTH_TOKEN",
     ] as const;
+    const passthroughEnvKeys = Array.from(
+      new Set([...BUILTIN_PASSTHROUGH_KEYS, ...(this.config.extraEnvPassthrough ?? [])])
+    );
+    const envFallback = this.config.envFallback ?? {};
     for (const key of passthroughEnvKeys) {
-      const value = process.env[key];
+      const value = process.env[key] ?? envFallback[key];
       if (value && value.length > 0) {
         args.push("-e", `${key}=${value}`);
       }

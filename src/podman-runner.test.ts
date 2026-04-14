@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { PodmanConfig } from "./podman-runner";
-import { PodmanRunner } from "./podman-runner";
+import { PodmanRunner, translateHostPath } from "./podman-runner";
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -620,6 +620,207 @@ describe("PodmanRunner", () => {
       expect(uMounts).toHaveLength(0);
 
       vi.useFakeTimers();
+    });
+
+    it("applies hostPathTranslations to mount source paths", async () => {
+      vi.useRealTimers();
+
+      const translatingRunner = new PodmanRunner({
+        ...config,
+        hostPathTranslations: {
+          "/root/.claude": "/host/bot-01/claude-credentials",
+          "/root/.openclaw": "/host/bot-01",
+        },
+      });
+
+      const mockKillProc = createMockProcess();
+      const mockRmProc = createMockProcess();
+      const mockRunProc = createMockProcess();
+      mockSpawn
+        .mockReturnValueOnce(mockKillProc)
+        .mockReturnValueOnce(mockRmProc)
+        .mockReturnValueOnce(mockRunProc);
+
+      const promise = translatingRunner.startDetached({
+        sessionKey: "xlate",
+        prompt: "p",
+        hostClaudeDir: "/root/.claude",
+        workspaceDir: "/root/.openclaw/workspace/xlate",
+      });
+      mockKillProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      mockRmProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      (mockRunProc.stdout as EventEmitter).emit("data", Buffer.from("cid\n"));
+      mockRunProc.emit("close", 0);
+      await promise;
+
+      const args = mockSpawn.mock.calls[2][1] as string[];
+      expect(args).toContain("/host/bot-01/claude-credentials:/home/claude/.claude:rw");
+      expect(args).toContain("/host/bot-01/workspace/xlate:/workspace:rw");
+
+      vi.useFakeTimers();
+    });
+
+    it("appends extraMounts with default and explicit modes", async () => {
+      vi.useRealTimers();
+
+      const withMountsRunner = new PodmanRunner({
+        ...config,
+        extraMounts: [
+          { hostPath: "/host/ssh-keys", containerPath: "/home/claude/.ssh" },
+          { hostPath: "/host/gpg", containerPath: "/home/claude/.gnupg", mode: "ro" },
+        ],
+      });
+
+      const mockKillProc = createMockProcess();
+      const mockRmProc = createMockProcess();
+      const mockRunProc = createMockProcess();
+      mockSpawn
+        .mockReturnValueOnce(mockKillProc)
+        .mockReturnValueOnce(mockRmProc)
+        .mockReturnValueOnce(mockRunProc);
+
+      const promise = withMountsRunner.startDetached({
+        sessionKey: "em",
+        prompt: "p",
+        hostClaudeDir: "/path/.claude",
+        workspaceDir: "/path/workspace",
+      });
+      mockKillProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      mockRmProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      (mockRunProc.stdout as EventEmitter).emit("data", Buffer.from("cid\n"));
+      mockRunProc.emit("close", 0);
+      await promise;
+
+      const args = mockSpawn.mock.calls[2][1] as string[];
+      expect(args).toContain("/host/ssh-keys:/home/claude/.ssh:rw");
+      expect(args).toContain("/host/gpg:/home/claude/.gnupg:ro");
+
+      vi.useFakeTimers();
+    });
+
+    it("passes through extraEnvPassthrough keys from envFallback when process.env is empty", async () => {
+      vi.useRealTimers();
+      const saved = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+
+      const withEnvRunner = new PodmanRunner({
+        ...config,
+        extraEnvPassthrough: ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"],
+        envFallback: {
+          CLAUDE_CODE_OAUTH_TOKEN: "oat-from-config",
+          GH_TOKEN: "ghp-from-config",
+        },
+      });
+
+      const mockKillProc = createMockProcess();
+      const mockRmProc = createMockProcess();
+      const mockRunProc = createMockProcess();
+      mockSpawn
+        .mockReturnValueOnce(mockKillProc)
+        .mockReturnValueOnce(mockRmProc)
+        .mockReturnValueOnce(mockRunProc);
+
+      const promise = withEnvRunner.startDetached({
+        sessionKey: "envfb",
+        prompt: "p",
+        hostClaudeDir: "/path/.claude",
+        workspaceDir: "/path/workspace",
+      });
+      mockKillProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      mockRmProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      (mockRunProc.stdout as EventEmitter).emit("data", Buffer.from("cid\n"));
+      mockRunProc.emit("close", 0);
+      await promise;
+
+      const args = mockSpawn.mock.calls[2][1] as string[];
+      expect(args).toContain("CLAUDE_CODE_OAUTH_TOKEN=oat-from-config");
+      expect(args).toContain("GH_TOKEN=ghp-from-config");
+
+      if (saved !== undefined) process.env.CLAUDE_CODE_OAUTH_TOKEN = saved;
+      vi.useFakeTimers();
+    });
+
+    it("process.env wins over envFallback when both present", async () => {
+      vi.useRealTimers();
+      process.env.GH_TOKEN = "ghp-from-env";
+
+      const withEnvRunner = new PodmanRunner({
+        ...config,
+        extraEnvPassthrough: ["GH_TOKEN"],
+        envFallback: { GH_TOKEN: "ghp-from-config" },
+      });
+
+      const mockKillProc = createMockProcess();
+      const mockRmProc = createMockProcess();
+      const mockRunProc = createMockProcess();
+      mockSpawn
+        .mockReturnValueOnce(mockKillProc)
+        .mockReturnValueOnce(mockRmProc)
+        .mockReturnValueOnce(mockRunProc);
+
+      const promise = withEnvRunner.startDetached({
+        sessionKey: "envwin",
+        prompt: "p",
+        hostClaudeDir: "/path/.claude",
+        workspaceDir: "/path/workspace",
+      });
+      mockKillProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      mockRmProc.emit("close", 0);
+      await new Promise((r) => setImmediate(r));
+      (mockRunProc.stdout as EventEmitter).emit("data", Buffer.from("cid\n"));
+      mockRunProc.emit("close", 0);
+      await promise;
+
+      const args = mockSpawn.mock.calls[2][1] as string[];
+      expect(args).toContain("GH_TOKEN=ghp-from-env");
+      expect(args).not.toContain("GH_TOKEN=ghp-from-config");
+
+      delete process.env.GH_TOKEN;
+      vi.useFakeTimers();
+    });
+  });
+
+  describe("translateHostPath", () => {
+    it("returns the path unchanged when translations is undefined", () => {
+      expect(translateHostPath("/root/.claude", undefined)).toBe("/root/.claude");
+    });
+
+    it("returns the path unchanged when no prefix matches", () => {
+      expect(translateHostPath("/var/lib/foo", { "/root": "/host" })).toBe("/var/lib/foo");
+    });
+
+    it("rewrites an exact prefix match", () => {
+      expect(translateHostPath("/root/.claude", { "/root/.claude": "/host/claude" })).toBe(
+        "/host/claude"
+      );
+    });
+
+    it("rewrites a prefix with a suffix", () => {
+      expect(
+        translateHostPath("/root/.openclaw/workspace/proj", {
+          "/root/.openclaw": "/host/bot/data",
+        })
+      ).toBe("/host/bot/data/workspace/proj");
+    });
+
+    it("prefers the longest matching prefix", () => {
+      const tr = {
+        "/root": "/host/generic",
+        "/root/.claude": "/host/specific",
+      };
+      expect(translateHostPath("/root/.claude/creds", tr)).toBe("/host/specific/creds");
+      expect(translateHostPath("/root/.other", tr)).toBe("/host/generic/.other");
+    });
+
+    it("does not rewrite a path that only shares a partial non-boundary prefix", () => {
+      expect(translateHostPath("/rootless", { "/root": "/host" })).toBe("/rootless");
     });
   });
 
