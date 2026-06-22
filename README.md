@@ -6,11 +6,9 @@
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue.svg)](https://www.typescriptlang.org/)
 
-**Run Claude Code in secure, isolated containers** ~~with your Claude Pro/Max subscription.~~
+**Run Claude Code in secure, isolated containers with Claude Code credentials or an API key.**
 
-NOTE: [`claude -p` will require using a per-token API key starting June 15, 2026.](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
-
-> Starting June 15, 2026, Claude Agent SDK and claude -p usage no longer counts toward your Claude plan’s usage limits. Your subscription usage limits stay the same and stay reserved for interactive use of Claude Code, Claude Cowork, and Claude.
+NOTE: Anthropic [paused the June 15 Agent SDK billing change](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan). For now, `claude -p` and third-party app usage still draw from subscription usage limits.
 
 An [OpenClaw](https://openclaw.ai) plugin that executes [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI sessions in rootless Podman containers. Let your AI agents delegate complex coding tasks to Claude Code without risking your host system.
 
@@ -33,9 +31,9 @@ An [OpenClaw](https://openclaw.ai) plugin that executes [Claude Code](https://do
 
 ## Why Use This Plugin?
 
-### Use Your Claude Max Credits
+### Use Your Existing Claude Code Auth
 
-Have a Claude Max subscription? This plugin lets you use your existing subscription credits for agentic coding tasks instead of paying per-token API costs. Your OAuth credentials are securely passed to containerized Claude Code sessions.
+Have a Claude Pro, Max, Team, or Enterprise subscription? This plugin can mount your existing Claude Code credentials into each containerized session. If you prefer platform API billing or do not have local Claude credentials, configure `ANTHROPIC_API_KEY` instead.
 
 ### Contain the Blast Radius
 
@@ -91,7 +89,7 @@ They can also work together: an agent could use the coding-agent skill for quick
 - **Isolated Execution**: Each Claude Code session runs in its own container with dropped capabilities
 - **Real-time Streaming**: Output is captured as it's generated using Claude Code's stream-json format
 - **Session Persistence**: Sessions maintain state across multiple interactions
-- **Dual Authentication**: Supports both API key and OAuth/Claude Max credentials
+- **Dual Authentication**: Supports both API keys and mounted Claude Code credentials
 - **Resource Limits**: Configurable memory, CPU, and PID limits
 - **AppArmor Support**: Optional AppArmor profile for additional security hardening
 - **Automatic Cleanup**: Idle sessions are automatically cleaned up
@@ -187,9 +185,9 @@ Add to your `openclaw.json`:
 
 The plugin supports two authentication methods:
 
-### 1. OAuth / Claude Max (Recommended)
+### 1. Claude Code Credentials
 
-If you have Claude Max or enterprise OAuth credentials, place your credentials file at:
+If you use Claude Code with a subscription account, place your credentials file at:
 
 ```
 ~/.claude/.credentials.json
@@ -199,13 +197,13 @@ The plugin mounts your `~/.claude` directory directly into each container sessio
 
 ### 2. API Key
 
-Set the `ANTHROPIC_API_KEY` environment variable:
+Set the `ANTHROPIC_API_KEY` environment variable when you want Claude Platform API billing or do not have local Claude Code credentials:
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-**Note**: If both are available, OAuth credentials take precedence.
+**Note**: If both are available, mounted Claude Code credentials take precedence.
 
 ## Job Completion Notifications
 
@@ -426,7 +424,7 @@ Error: No authentication available. Set ANTHROPIC_API_KEY or have ~/.claude/.cre
 
 Either:
 1. Set `ANTHROPIC_API_KEY` environment variable, or
-2. Place OAuth credentials at `~/.claude/.credentials.json`
+2. Place Claude Code credentials at `~/.claude/.credentials.json`
 
 ### Startup timeout
 
